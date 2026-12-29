@@ -9,10 +9,14 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"golang.org/x/term"
 
+	"github.com/autobutler-org/quark-migrator/internal/add"
+	"github.com/autobutler-org/quark-migrator/internal/layout"
+	"github.com/autobutler-org/quark-migrator/internal/manifest"
 	"github.com/autobutler-org/quark-migrator/internal/paths"
 	"github.com/autobutler-org/quark-migrator/internal/quark"
 )
@@ -26,7 +30,7 @@ type command struct {
 func commands() []command {
 	return []command{
 		{name: "login", summary: "authenticate against a Quark and pin its TLS certificate", run: runLogin},
-		{name: "add", summary: "read Takeout zip central directories into the manifest", run: stubCommand("add")},
+		{name: "add", summary: "read Takeout zip central directories into the manifest", run: runAdd},
 		{name: "run", summary: "upload pending entries from the manifest into Quark", run: stubCommand("run")},
 		{name: "status", summary: "show migration progress from the manifest", run: stubCommand("status")},
 		{name: "verify", summary: "verify landed files in Quark and list parts safe to delete", run: stubCommand("verify")},
@@ -124,6 +128,44 @@ func runLogin(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	_, _ = fmt.Fprintf(stdout, "Logged in to %s as %s.\n", creds.Host, user)
+	return nil
+}
+
+func runAdd(args []string, stdout, stderr io.Writer) error {
+	defaultState, err := paths.DefaultStateDir()
+	if err != nil {
+		return fmt.Errorf("resolve default state dir: %w", err)
+	}
+	fs := flag.NewFlagSet("add", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	stateDir := fs.String("state-dir", defaultState, "directory for the migration manifest and reports")
+	driveTo := fs.String("drive-to", layout.DefaultDriveTo, "Quark destination folder for Takeout/Drive")
+	filesystem := fs.String("filesystem", "", "target drive filesystem (e.g. ext4, exfat, vfat, ntfs)")
+	verbose := fs.Bool("verbose", false, "include individual file paths in summary output")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	partPaths := fs.Args()
+	if len(partPaths) == 0 {
+		return errors.New("add requires at least one Takeout zip path (e.g. quark-migrator add takeout-*.zip)")
+	}
+
+	ctx := context.Background()
+	db, err := manifest.Open(ctx, filepath.Join(*stateDir, "manifest.db"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	sum, err := add.Files(ctx, db, partPaths, add.Options{
+		DriveTo:    *driveTo,
+		Filesystem: *filesystem,
+		Verbose:    *verbose,
+	})
+	if err != nil {
+		return err
+	}
+	add.WriteSummary(stdout, sum, *verbose)
 	return nil
 }
 

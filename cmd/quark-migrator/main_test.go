@@ -25,7 +25,7 @@ func TestHelpListsAllCommands(t *testing.T) {
 func TestSubcommandsAcceptStateDirAndReturnNotImplemented(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"add", "run", "status", "verify"} {
+	for _, name := range []string{"run", "status", "verify"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
@@ -51,6 +51,19 @@ func TestLoginRequiresHost(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "--host") {
 		t.Fatalf("expected --host error, got %q", stderr.String())
+	}
+}
+
+func TestAddRequiresParts(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"add", "--state-dir", "/tmp/qm-test"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("got exit code %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "zip") {
+		t.Fatalf("expected zip path error, got %q", stderr.String())
 	}
 }
 
