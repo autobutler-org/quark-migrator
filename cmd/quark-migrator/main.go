@@ -23,6 +23,7 @@ import (
 	"github.com/autobutler-org/quark-migrator/internal/quark"
 	"github.com/autobutler-org/quark-migrator/internal/runner"
 	"github.com/autobutler-org/quark-migrator/internal/status"
+	"github.com/autobutler-org/quark-migrator/internal/verify"
 )
 
 type command struct {
@@ -37,7 +38,7 @@ func commands() []command {
 		{name: "add", summary: "read Takeout zip central directories into the manifest", run: runAdd},
 		{name: "run", summary: "upload pending entries from the manifest into Quark", run: runMigrate},
 		{name: "status", summary: "show migration progress from the manifest", run: runStatus},
-		{name: "verify", summary: "verify landed files in Quark and list parts safe to delete", run: stubCommand("verify")},
+		{name: "verify", summary: "verify landed files in Quark and list parts safe to delete", run: runVerify},
 	}
 }
 
@@ -272,6 +273,60 @@ func runStatus(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+func runVerify(args []string, stdout, stderr io.Writer) error {
+	defaultState, err := paths.DefaultStateDir()
+	if err != nil {
+		return fmt.Errorf("resolve default state dir: %w", err)
+	}
+	defaultCfg, err := paths.DefaultConfigDir()
+	if err != nil {
+		return fmt.Errorf("resolve default config dir: %w", err)
+	}
+
+	fs := flag.NewFlagSet("verify", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	stateDir := fs.String("state-dir", defaultState, "directory for the migration manifest and reports")
+	configDir := fs.String("config-dir", defaultCfg, "directory for credentials and TLS pin")
+	serial := fs.String("serial", "", "target Quark USB drive serial (defaults to manifest value)")
+	deep := fs.Bool("deep", false, "stream every landed file back and verify CRC-32 against the manifest")
+	partsCount := fs.Int("parts", 0, "expected total part count per Takeout group (checks 001..N)")
+	jobs := fs.Int("jobs", 4, "number of concurrent verification workers")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	creds, err := quark.LoadCredentials(*configDir)
+	if err != nil {
+		return &exitError{code: 2, err: err}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	db, err := manifest.Open(ctx, filepath.Join(*stateDir, "manifest.db"))
+	if err != nil {
+		return &exitError{code: 2, err: err}
+	}
+	defer func() { _ = db.Close() }()
+
+	client := quark.NewClient(creds.Host, creds.Token, creds.CertSHA256, nil)
+	rep, err := verify.Run(ctx, db, client, verify.Options{
+		Serial:        *serial,
+		Deep:          *deep,
+		ExpectedParts: *partsCount,
+		Jobs:          *jobs,
+		StateDir:      *stateDir,
+	})
+	if err != nil {
+		return &exitError{code: 2, err: err}
+	}
+	verify.WriteSummary(stdout, rep)
+	if rep.HasProblems() {
+		return &exitError{code: 1, err: errors.New("verification found missing, mismatched, or failed entries")}
+	}
+	return nil
+}
+
 func readPassword() ([]byte, error) {
 	fd := int(os.Stdin.Fd())
 	if term.IsTerminal(fd) {
@@ -282,22 +337,6 @@ func readPassword() ([]byte, error) {
 		return nil, err
 	}
 	return []byte(line), nil
-}
-
-func stubCommand(name string) func(args []string, stdout, stderr io.Writer) error {
-	return func(args []string, _, stderr io.Writer) error {
-		defaultState, err := paths.DefaultStateDir()
-		if err != nil {
-			return fmt.Errorf("resolve default state dir: %w", err)
-		}
-		fs := flag.NewFlagSet(name, flag.ContinueOnError)
-		fs.SetOutput(stderr)
-		_ = fs.String("state-dir", defaultState, "directory for the migration manifest and reports")
-		if err := fs.Parse(args); err != nil {
-			return err
-		}
-		return fmt.Errorf("%s: not implemented", name)
-	}
 }
 
 func printUsage(w io.Writer) {

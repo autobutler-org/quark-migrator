@@ -22,20 +22,19 @@ func TestHelpListsAllCommands(t *testing.T) {
 	}
 }
 
-func TestSubcommandsAcceptStateDirAndReturnNotImplemented(t *testing.T) {
+func TestSubcommandsHelpFlags(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"verify"} {
+	for _, name := range []string{"login", "add", "run", "status", "verify"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
-			code := run([]string{name, "--state-dir", "/tmp/qm-test"}, &stdout, &stderr)
-			if code != 1 {
-				t.Fatalf("%s: got exit code %d, want 1", name, code)
+			code := run([]string{name, "-h"}, &stdout, &stderr)
+			if code != 0 {
+				t.Fatalf("%s -h: got exit code %d, want 0 (stderr=%q)", name, code, stderr.String())
 			}
-			want := name + ": not implemented"
-			if !strings.Contains(stderr.String(), want) {
-				t.Fatalf("%s: stderr %q does not contain %q", name, stderr.String(), want)
+			if !strings.Contains(stderr.String(), "-state-dir") {
+				t.Fatalf("%s -h: missing -state-dir flag in help:\n%s", name, stderr.String())
 			}
 		})
 	}

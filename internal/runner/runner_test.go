@@ -32,7 +32,7 @@ type fakeQuark struct {
 	fail503Count atomic.Int32
 	noModTime    atomic.Bool
 	mutated      atomic.Bool
-	uploadDelay  time.Duration
+	uploadDelay  atomic.Int64
 }
 
 func newFakeQuark() *fakeQuark {
@@ -87,8 +87,8 @@ func (f *fakeQuark) handler(t *testing.T) http.Handler {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
-			if f.uploadDelay > 0 {
-				time.Sleep(f.uploadDelay)
+			if d := time.Duration(f.uploadDelay.Load()); d > 0 {
+				time.Sleep(d)
 			}
 			mr, err := r.MultipartReader()
 			if err != nil {
@@ -194,7 +194,7 @@ func TestRunKillMidRunAndResumeNoDuplicates(t *testing.T) {
 	}
 
 	fq := newFakeQuark()
-	fq.uploadDelay = 15 * time.Millisecond
+	fq.uploadDelay.Store(int64(15 * time.Millisecond))
 	srv := httptest.NewServer(fq.handler(t))
 	defer srv.Close()
 	client := &quark.Client{Host: srv.URL, Token: "tok", HTTPClient: srv.Client()}
@@ -205,7 +205,7 @@ func TestRunKillMidRunAndResumeNoDuplicates(t *testing.T) {
 	_, _ = Run(cancelCtx, db, client, Options{Serial: "USB1", Jobs: 2})
 
 	// Second run: resume to completion.
-	fq.uploadDelay = 0
+	fq.uploadDelay.Store(0)
 	sum, err := Run(ctx, db, client, Options{Serial: "USB1", Jobs: 4})
 	if err != nil {
 		t.Fatalf("resume Run failed: %v", err)

@@ -5,6 +5,123 @@ personal cloud over Quark's public HTTP API.
 
 See [ADR 0001](docs/adr/0001-takeout-to-quark-architecture.md) for the architecture and design.
 
+## Install
+
+Download a static binary for macOS, Linux, or Windows (`amd64` / `arm64`) from the
+[releases page](https://github.com/autobutler-org/quark-migrator/releases), or install with Go:
+
+```bash
+CGO_ENABLED=0 go install github.com/autobutler-org/quark-migrator/cmd/quark-migrator@latest
+```
+
+## Quick start: the batch loop
+
+Google Takeout download links expire after about a week, and large exports rarely fit on a laptop all at once.
+Work in batches that fit on your local disk:
+
+1. **Log in and pin your Quark's TLS certificate** (use your Quark's LAN address, not a relayed remote path):
+
+   ```bash
+   quark-migrator login --host https://quark.local -u alice
+   ```
+
+   On first connection, `quark-migrator` prints the server's SHA-256 certificate fingerprint and asks you to
+   confirm. It stores only the session token and pinned fingerprint in a `0600` file under your config directory —
+   never your password or derived key. If you replace your Quark's certificate later, re-pin with
+   `quark-migrator login --host https://quark.local -u alice --repin`.
+
+2. **Download a batch of Takeout zip parts** (`takeout-<timestamp>-<n>-NNN.zip`), then register them:
+
+   ```bash
+   quark-migrator add ~/Downloads/takeout-*.zip
+   ```
+
+   `add` reads only the zip central directories (never file payloads) and prints a summary of products, file and
+   byte counts, duplicates, names that need filesystem-safe replacements, and numbering gaps.
+
+3. **Preview with `--dry-run`, then upload:**
+
+   ```bash
+   quark-migrator run --serial USB-SERIAL --dry-run
+   quark-migrator run --serial USB-SERIAL --jobs 4
+   ```
+
+   `run` streams each zip entry directly into Quark (zero local staging), checks drive free space first, recovers
+   interrupted runs, resolves `409` conflicts by verifying size + CRC-32 (never trusting size alone), and applies
+   zip modification times when Quark supports it.
+
+4. **Check progress offline at any time:**
+
+   ```bash
+   quark-migrator status
+   quark-migrator status --json
+   ```
+
+5. **Verify landed files and see which local parts are safe to delete:**
+
+   ```bash
+   quark-migrator verify --parts 475
+   quark-migrator verify --deep --parts 475
+   ```
+
+   `verify` checks that every entry landed, still exists in Quark with the right size (and matching CRC-32 with
+   `--deep`), checks that parts `001..N` are all accounted for, writes a full report under `--state-dir`, and
+   lists which local `.zip` parts are safe to delete. `quark-migrator` never deletes local parts or overwrites,
+   moves, or deletes files in Quark.
+
+6. **Delete only the local parts `verify` listed as safe**, download the next batch, and repeat steps 2–5.
+
+## Keeping your laptop awake
+
+Long runs can span hours or days. Run `quark-migrator run` under your OS's sleep inhibitor:
+
+- **Linux:** `systemd-inhibit --what=sleep quark-migrator run --serial USB-SERIAL`
+- **macOS:** `caffeinate -i quark-migrator run --serial USB-SERIAL`
+- **Windows:** set sleep to "Never" while plugged in under Power & Battery settings.
+
+## Running directly on the Quark device
+
+If Wi-Fi is too slow, copy your Takeout zip parts onto a second USB drive, plug it into your Quark, and run the
+`linux/arm64` static binary directly on the device against `https://localhost`:
+
+```bash
+quark-migrator login --host https://localhost -u alice
+quark-migrator add /mnt/takeout/takeout-*.zip
+quark-migrator run --serial USB-SERIAL
+```
+
+## Destination layout
+
+| Takeout source                | Lands in Quark at                                                 |
+| ----------------------------- | ----------------------------------------------------------------- |
+| `Takeout/Drive/<rest>`        | `--drive-to` (default `/Google Drive`) + `/<rest>` (`/` allowed)  |
+| `Takeout/<other product>/...` | `/Google Takeout/<other product>/...` (extracted as-is)           |
+| Top-level files               | `/Google Takeout/<name>`                                          |
+
+Names are preserved byte-for-byte on Linux filesystems (`ext4`, `btrfs`, `xfs`). On `exfat`, `vfat`, and `ntfs`,
+forbidden characters (`"*:<>?\|`, control chars), trailing dots/spaces, and case-fold collisions receive
+deterministic replacements that are recorded in the manifest and listed in the report. Nothing is deduplicated,
+overwritten, moved, or deleted in Quark.
+
+## Commands and flags
+
+Every command accepts `--state-dir` (default: `$XDG_STATE_HOME/quark-migrator` on Linux,
+`~/Library/Application Support/quark-migrator` on macOS, `%APPDATA%\quark-migrator` on Windows).
+
+- `quark-migrator login --host URL [-u name] [--repin] [--config-dir DIR] [--state-dir DIR]`
+- `quark-migrator add [--drive-to PATH] [--filesystem FS] [--verbose] [--state-dir DIR] PART.zip...`
+- `quark-migrator run [--serial S] [--drive-to PATH] [--jobs 4] [--dry-run] [--zip-tz UTC] [--config-dir DIR] [--state-dir DIR]`
+- `quark-migrator status [--json] [--state-dir DIR]`
+- `quark-migrator verify [--serial S] [--deep] [--parts N] [--jobs 4] [--config-dir DIR] [--state-dir DIR]`
+
+## Exit codes
+
+| Code | Meaning                                                                                       |
+| ---- | --------------------------------------------------------------------------------------------- |
+| `0`  | Completed cleanly with no errors or verification discrepancies                                |
+| `1`  | Completed with per-file failures (e.g. corrupt zip CRC, rejected name) or verify mismatches   |
+| `2`  | Stopped on a global error (expired token, drive unplugged, drive full, prolonged outage, Ctrl-C) |
+
 ## Development
 
 ```bash
