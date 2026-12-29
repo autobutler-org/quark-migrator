@@ -25,7 +25,7 @@ func TestHelpListsAllCommands(t *testing.T) {
 func TestSubcommandsAcceptStateDirAndReturnNotImplemented(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"run", "status", "verify"} {
+	for _, name := range []string{"run", "verify"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer

@@ -105,7 +105,7 @@ type DB struct {
 	mu  sync.Mutex
 }
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 var partNameRe = regexp.MustCompile(`takeout-[^-]+-(\d+)-(\d+)\.zip$`)
 
@@ -174,6 +174,36 @@ func (d *DB) init(ctx context.Context) error {
 		if err := d.migrateV1(ctx); err != nil {
 			return err
 		}
+	}
+	if version < 2 {
+		if err := d.migrateV2(ctx); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (d *DB) migrateV2(ctx context.Context) error {
+	tx, err := d.sql.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin v2 migration: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	stmts := []string{
+		`CREATE TABLE IF NOT EXISTS meta (
+			key TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);`,
+		`PRAGMA user_version = 2;`,
+	}
+	for _, s := range stmts {
+		if _, err := tx.ExecContext(ctx, s); err != nil {
+			return fmt.Errorf("v2 migration stmt failed: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit v2 migration: %w", err)
 	}
 	return nil
 }
@@ -482,6 +512,78 @@ func (d *DB) StateCounts(ctx context.Context) (map[State]int, error) {
 		counts[State(s)] = n
 	}
 	return counts, rows.Err()
+}
+
+// StateStat holds entry and byte counts for one manifest state.
+type StateStat struct {
+	Count int   `json:"count"`
+	Bytes int64 `json:"bytes"`
+}
+
+// SetMeta stores a key-value pair in the manifest meta table.
+func (d *DB) SetMeta(ctx context.Context, key, value string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	_, err := d.sql.ExecContext(ctx,
+		`INSERT INTO meta (key, value) VALUES (?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
+		key, value,
+	)
+	if err != nil {
+		return fmt.Errorf("set meta %q: %w", key, err)
+	}
+	return nil
+}
+
+// GetMeta retrieves a value from the manifest meta table, returning ("", nil) if unset.
+func (d *DB) GetMeta(ctx context.Context, key string) (string, error) {
+	var val string
+	err := d.sql.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&val)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("get meta %q: %w", key, err)
+	}
+	return val, nil
+}
+
+// StateStats returns entry and byte counts grouped by state.
+func (d *DB) StateStats(ctx context.Context) (map[State]StateStat, error) {
+	rows, err := d.sql.QueryContext(ctx, `SELECT state, COUNT(*), COALESCE(SUM(size), 0) FROM entries GROUP BY state`)
+	if err != nil {
+		return nil, fmt.Errorf("query state stats: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	stats := make(map[State]StateStat, len(AllStates))
+	for rows.Next() {
+		var s string
+		var st StateStat
+		if err := rows.Scan(&s, &st.Count, &st.Bytes); err != nil {
+			return nil, err
+		}
+		stats[State(s)] = st
+	}
+	return stats, rows.Err()
+}
+
+// RecentFailures returns up to limit failed entries ordered most recently updated first.
+func (d *DB) RecentFailures(ctx context.Context, limit int) ([]Entry, error) {
+	rows, err := d.sql.QueryContext(ctx,
+		`SELECT id, part_id, name, size, crc32, zip_time, dest_path,
+		        state, attempts, last_error, landed_path, updated_at
+		   FROM entries
+		  WHERE state = ?
+		  ORDER BY updated_at DESC, id DESC
+		  LIMIT ?`,
+		string(StateFailed), limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query recent failures: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanEntries(rows)
 }
 
 // ListParts returns all registered parts ordered by group_num, part_index, and id.
