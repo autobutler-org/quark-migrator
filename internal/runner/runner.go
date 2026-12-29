@@ -390,6 +390,12 @@ func uploadOneWithRetry(
 			return res.LandedPath, res.BytesSent, nil, nil
 		}
 
+		// If the run context was canceled or timed out while this upload was in flight,
+		// always treat the error as a global stop so the entry reverts to pending.
+		if ctx.Err() != nil {
+			return "", 0, nil, ctx.Err()
+		}
+
 		// Resolve HTTP 409 conflict by checking existing file size + streaming CRC-32 readback.
 		if errors.Is(err, upload.ErrConflict) && !keepBoth {
 			match, checkErr := remoteMatchesCRC(ctx, client, m.DestPath, serial, entry.Size, entry.CRC32)
