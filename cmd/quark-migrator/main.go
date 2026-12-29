@@ -19,6 +19,7 @@ import (
 	"github.com/autobutler-org/quark-migrator/internal/manifest"
 	"github.com/autobutler-org/quark-migrator/internal/paths"
 	"github.com/autobutler-org/quark-migrator/internal/quark"
+	"github.com/autobutler-org/quark-migrator/internal/status"
 )
 
 type command struct {
@@ -32,7 +33,7 @@ func commands() []command {
 		{name: "login", summary: "authenticate against a Quark and pin its TLS certificate", run: runLogin},
 		{name: "add", summary: "read Takeout zip central directories into the manifest", run: runAdd},
 		{name: "run", summary: "upload pending entries from the manifest into Quark", run: stubCommand("run")},
-		{name: "status", summary: "show migration progress from the manifest", run: stubCommand("status")},
+		{name: "status", summary: "show migration progress from the manifest", run: runStatus},
 		{name: "verify", summary: "verify landed files in Quark and list parts safe to delete", run: stubCommand("verify")},
 	}
 }
@@ -166,6 +167,37 @@ func runAdd(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	add.WriteSummary(stdout, sum, *verbose)
+	return nil
+}
+
+func runStatus(args []string, stdout, stderr io.Writer) error {
+	defaultState, err := paths.DefaultStateDir()
+	if err != nil {
+		return fmt.Errorf("resolve default state dir: %w", err)
+	}
+	fs := flag.NewFlagSet("status", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	stateDir := fs.String("state-dir", defaultState, "directory for the migration manifest and reports")
+	asJSON := fs.Bool("json", false, "emit status as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+	db, err := manifest.Open(ctx, filepath.Join(*stateDir, "manifest.db"))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = db.Close() }()
+
+	rep, err := status.Build(ctx, db, *stateDir)
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		return status.WriteJSON(stdout, rep)
+	}
+	status.WriteText(stdout, rep)
 	return nil
 }
 
