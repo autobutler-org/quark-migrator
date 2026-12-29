@@ -10,10 +10,17 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 )
 
 // ErrUnauthorized is returned on HTTP 401 responses; callers treat it as a global error.
 var ErrUnauthorized = errors.New("unauthorized: session token expired or revoked; run 'quark-migrator login' again")
+
+// ErrNotFound is returned when Quark answers HTTP 404 for a file or resource.
+var ErrNotFound = errors.New("not found")
+
+// ErrUnsupported is returned when Quark answers HTTP 404 or 405 for an optional endpoint.
+var ErrUnsupported = errors.New("endpoint not supported by this Quark version")
 
 // Device represents a storage device reported by GET /api/v0/storage/devices/status.
 type Device struct {
@@ -78,6 +85,10 @@ func (c *Client) newRequest(ctx context.Context, method, apiPath string, query u
 func checkStatus(resp *http.Response) error {
 	if resp.StatusCode == http.StatusUnauthorized {
 		return ErrUnauthorized
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("%w: %s", ErrNotFound, strings.TrimSpace(string(msg)))
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 		return nil
@@ -255,4 +266,34 @@ func (c *Client) DownloadFile(ctx context.Context, filePath, serial string) (io.
 		return nil, err
 	}
 	return resp.Body, nil
+}
+
+// SetModTime sets the modification time of filePath on the optional drive serial.
+// Returns ErrUnsupported when Quark answers 404 or 405.
+func (c *Client) SetModTime(ctx context.Context, filePath, serial string, modTime time.Time) error {
+	body, err := json.Marshal(map[string]any{
+		"path":    filePath,
+		"serial":  serial,
+		"modTime": modTime.UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		return err
+	}
+	req, err := c.newRequest(ctx, http.MethodPut, "/api/v0/files/modified-time", nil, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnauthorized {
+		return ErrUnauthorized
+	}
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		return ErrUnsupported
+	}
+	return checkStatus(resp)
 }
