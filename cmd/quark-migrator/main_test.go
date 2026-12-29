@@ -25,7 +25,7 @@ func TestHelpListsAllCommands(t *testing.T) {
 func TestSubcommandsAcceptStateDirAndReturnNotImplemented(t *testing.T) {
 	t.Parallel()
 
-	for _, name := range []string{"login", "add", "run", "status", "verify"} {
+	for _, name := range []string{"add", "run", "status", "verify"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
@@ -38,6 +38,19 @@ func TestSubcommandsAcceptStateDirAndReturnNotImplemented(t *testing.T) {
 				t.Fatalf("%s: stderr %q does not contain %q", name, stderr.String(), want)
 			}
 		})
+	}
+}
+
+func TestLoginRequiresHost(t *testing.T) {
+	t.Parallel()
+
+	var stdout, stderr bytes.Buffer
+	code := run([]string{"login", "--state-dir", "/tmp/qm-test"}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("got exit code %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "--host") {
+		t.Fatalf("expected --host error, got %q", stderr.String())
 	}
 }
 
