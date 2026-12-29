@@ -476,6 +476,43 @@ func (d *DB) SendingEntries(ctx context.Context) ([]Entry, error) {
 	return scanEntries(rows)
 }
 
+// EntriesByState returns all entries currently in the given state, ordered by part and id.
+func (d *DB) EntriesByState(ctx context.Context, state State) ([]Entry, error) {
+	rows, err := d.sql.QueryContext(ctx,
+		`SELECT e.id, e.part_id, e.name, e.size, e.crc32, e.zip_time, e.dest_path,
+		        e.state, e.attempts, e.last_error, e.landed_path, e.updated_at
+		   FROM entries e
+		   JOIN parts p ON p.id = e.part_id
+		  WHERE e.state = ?
+		  ORDER BY p.group_num, p.part_index, p.id, e.id`,
+		string(state),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("query entries by state %s: %w", state, err)
+	}
+	defer func() { _ = rows.Close() }()
+	return scanEntries(rows)
+}
+
+// PartByID looks up a single registered part by ID.
+func (d *DB) PartByID(ctx context.Context, id int64) (Part, error) {
+	var p Part
+	var addedUnix int64
+	err := d.sql.QueryRowContext(ctx,
+		`SELECT id, path, group_num, part_index, size, central_dir_sha256, added_at
+		   FROM parts WHERE id = ?`,
+		id,
+	).Scan(&p.ID, &p.Path, &p.GroupNum, &p.PartIndex, &p.Size, &p.CentralDirSHA256, &addedUnix)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Part{}, fmt.Errorf("%w: part %d", ErrNotFound, id)
+	}
+	if err != nil {
+		return Part{}, fmt.Errorf("query part %d: %w", id, err)
+	}
+	p.AddedAt = time.Unix(addedUnix, 0).UTC()
+	return p, nil
+}
+
 // EntriesByPart returns all entries associated with partID via entry_sources.
 func (d *DB) EntriesByPart(ctx context.Context, partID int64) ([]Entry, error) {
 	rows, err := d.sql.QueryContext(ctx,

@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"golang.org/x/term"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/autobutler-org/quark-migrator/internal/manifest"
 	"github.com/autobutler-org/quark-migrator/internal/paths"
 	"github.com/autobutler-org/quark-migrator/internal/quark"
+	"github.com/autobutler-org/quark-migrator/internal/runner"
 	"github.com/autobutler-org/quark-migrator/internal/status"
 )
 
@@ -32,7 +35,7 @@ func commands() []command {
 	return []command{
 		{name: "login", summary: "authenticate against a Quark and pin its TLS certificate", run: runLogin},
 		{name: "add", summary: "read Takeout zip central directories into the manifest", run: runAdd},
-		{name: "run", summary: "upload pending entries from the manifest into Quark", run: stubCommand("run")},
+		{name: "run", summary: "upload pending entries from the manifest into Quark", run: runMigrate},
 		{name: "status", summary: "show migration progress from the manifest", run: runStatus},
 		{name: "verify", summary: "verify landed files in Quark and list parts safe to delete", run: stubCommand("verify")},
 	}
@@ -170,6 +173,74 @@ func runAdd(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string { return e.err.Error() }
+func (e *exitError) Unwrap() error { return e.err }
+
+func runMigrate(args []string, stdout, stderr io.Writer) error {
+	defaultState, err := paths.DefaultStateDir()
+	if err != nil {
+		return fmt.Errorf("resolve default state dir: %w", err)
+	}
+	defaultCfg, err := paths.DefaultConfigDir()
+	if err != nil {
+		return fmt.Errorf("resolve default config dir: %w", err)
+	}
+
+	fs := flag.NewFlagSet("run", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	stateDir := fs.String("state-dir", defaultState, "directory for the migration manifest and reports")
+	configDir := fs.String("config-dir", defaultCfg, "directory for credentials and TLS pin")
+	serial := fs.String("serial", "", "target Quark USB drive serial")
+	driveTo := fs.String("drive-to", "", "Quark destination folder for Takeout/Drive (default /Google Drive)")
+	jobs := fs.Int("jobs", 4, "number of concurrent uploads")
+	dryRun := fs.Bool("dry-run", false, "print destinations and free-space check without uploading")
+	zipTZ := fs.String("zip-tz", "", "IANA timezone for DOS zip timestamps (default UTC)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	creds, err := quark.LoadCredentials(*configDir)
+	if err != nil {
+		return &exitError{code: 2, err: err}
+	}
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	db, err := manifest.Open(ctx, filepath.Join(*stateDir, "manifest.db"))
+	if err != nil {
+		return &exitError{code: 2, err: err}
+	}
+	defer func() { _ = db.Close() }()
+
+	client := quark.NewClient(creds.Host, creds.Token, creds.CertSHA256, nil)
+	sum, runErr := runner.Run(ctx, db, client, runner.Options{
+		Serial:  *serial,
+		DriveTo: *driveTo,
+		Jobs:    *jobs,
+		DryRun:  *dryRun,
+		ZipTZ:   *zipTZ,
+		Stdout:  stdout,
+		Stderr:  stderr,
+	})
+	if !*dryRun {
+		_, _ = fmt.Fprintf(stdout, "Run summary: landed=%d dated=%d failed=%d bytes=%d\n",
+			sum.Landed, sum.Dated, sum.Failed, sum.BytesUploaded)
+	}
+	if runErr != nil {
+		return &exitError{code: sum.ExitCode(), err: runErr}
+	}
+	if code := sum.ExitCode(); code != 0 {
+		return &exitError{code: code, err: fmt.Errorf("completed with %d per-file failures", sum.Failed)}
+	}
+	return nil
+}
+
 func runStatus(args []string, stdout, stderr io.Writer) error {
 	defaultState, err := paths.DefaultStateDir()
 	if err != nil {
@@ -254,6 +325,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			if err != nil {
 				if errors.Is(err, flag.ErrHelp) {
 					return 0
+				}
+				var ee *exitError
+				if errors.As(err, &ee) {
+					_, _ = fmt.Fprintf(stderr, "quark-migrator: %v\n", ee.err)
+					return ee.code
 				}
 				_, _ = fmt.Fprintf(stderr, "quark-migrator: %v\n", err)
 				return 1
